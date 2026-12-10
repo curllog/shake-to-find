@@ -47,11 +47,17 @@ export default class ShakeToFindExtension extends Extension {
 
         this._detector = new ShakeDetector();
         this._cursorTheme = new CursorTheme();
-        this._sharpContents = new Map(); // lookup key -> St.ImageContent
+        this._sharpContents = new Map(); // lookup key -> {contents, delays}
         this._readSettings();
 
         this._actor = null;
         this._shrinkCheckId = 0;
+        this._frameTimerId = 0;
+        this._spriteKey = null;     // which sharp image the actor shows
+        this._lastTexture = null;   // for telling animated cursors apart
+        this._spriteGeometry = null;
+        this._frameChanges = [];
+        this._animating = false;
         this._hidden = false;
         this._unfocusInhibited = false;
         this._shrinking = false;
@@ -62,7 +68,10 @@ export default class ShakeToFindExtension extends Extension {
 
         this._settingsId = this._settings.connect('changed', () => this._readSettings());
         this._motionId = this._tracker.connect('position-invalidated', () => this._onPointer());
-        this._cursorId = this._tracker.connect('cursor-changed', () => this._updateSprite());
+        this._cursorId = this._tracker.connect('cursor-changed', () => {
+            this._noteSprite();
+            this._updateSprite();
+        });
     }
 
     disable() {
@@ -79,6 +88,7 @@ export default class ShakeToFindExtension extends Extension {
         this._detector = null;
         this._cursorTheme = null;
         this._sharpContents = null;
+        this._lastTexture = null;
     }
 
     // Find the Clutter seat (used to keep Wayland pointer focus while hidden).
@@ -106,6 +116,11 @@ export default class ShakeToFindExtension extends Extension {
 
         if (this._actor)
             this._placeActor(x, y);
+
+        // Cheap check on every motion event: by the time a shake is
+        // detected (~0.3 s of movement) we know if the cursor is animated.
+        if (this._noteSprite() && this._actor)
+            this._updateSprite();
 
         const intensity = this._detector.push(x, y, t);
         if (intensity > 0)
@@ -232,6 +247,8 @@ export default class ShakeToFindExtension extends Extension {
             GLib.source_remove(this._shrinkCheckId);
             this._shrinkCheckId = 0;
         }
+        this._stopFrames();
+        this._spriteKey = null;
         if (this._actor) {
             this._actor.remove_all_transitions();
             this._actor.destroy();
@@ -264,10 +281,20 @@ export default class ShakeToFindExtension extends Extension {
 
         const sharp = this._sharpSprite(texW, texH, hotX, hotY);
         if (sharp) {
-            this._actor.set_content(sharp.content);
+            // Already showing this image (or playing this animation)?
+            // Then nothing to do; this keeps our own animation running when
+            // mutter reports each of its frames.
+            if (sharp.key === this._spriteKey)
+                return true;
+            this._spriteKey = sharp.key;
+            this._playFrames(sharp.contents, sharp.delays);
             // The big image's own hotspot, converted to on-screen size.
             this._hot = [sharp.xhot * width / sharp.width, sharp.yhot * height / sharp.height];
         } else {
+            // Stretched copy of mutter's own image; animated cursors keep
+            // animating because mutter reports each new frame.
+            this._stopFrames();
+            this._spriteKey = null;
             this._actor.set_content(Clutter.TextureContent.new_from_texture(texture, null));
             this._hot = [hotX * scale, hotY * scale];
         }
@@ -282,20 +309,93 @@ export default class ShakeToFindExtension extends Extension {
         try {
             const wantPx = Math.ceil(Math.max(texW, texH) * this._maxScale);
             const image = this._cursorTheme.findLarge(
-                Meta.prefs_get_cursor_theme(), texW, texH, hotX, hotY, wantPx);
+                Meta.prefs_get_cursor_theme(), texW, texH, hotX, hotY, wantPx, this._animating);
             if (!image)
                 return null;
 
-            let content = this._sharpContents.get(image.key);
-            if (!content) {
-                content = makeImageContent(image);
-                this._sharpContents.set(image.key, content);
+            let cached = this._sharpContents.get(image.key);
+            if (!cached) {
+                cached = {
+                    contents: image.frames.map(f => makeImageContent(f.pixels, image.width, image.height)),
+                    delays: image.frames.map(f => f.delay),
+                };
+                this._sharpContents.set(image.key, cached);
             }
-            return {content, width: image.width, height: image.height, xhot: image.xhot, yhot: image.yhot};
+            return {
+                key: image.key,
+                contents: cached.contents,
+                delays: cached.delays,
+                width: image.width,
+                height: image.height,
+                xhot: image.xhot,
+                yhot: image.yhot,
+            };
         } catch (e) {
             console.debug(`shake-to-find: sharp cursor unavailable: ${e}`);
             return null;
         }
+    }
+
+    // Show one image, or play the frames of an animated cursor in a loop.
+    _playFrames(contents, delays) {
+        this._stopFrames();
+        let index = 0;
+        this._actor.set_content(contents[0]);
+        if (contents.length < 2)
+            return;
+
+        const next = () => {
+            this._frameTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delays[index], () => {
+                this._frameTimerId = 0;
+                if (!this._actor)
+                    return GLib.SOURCE_REMOVE;
+                index = (index + 1) % contents.length;
+                this._actor.set_content(contents[index]);
+                next();
+                return GLib.SOURCE_REMOVE;
+            });
+        };
+        next();
+    }
+
+    _stopFrames() {
+        if (this._frameTimerId) {
+            GLib.source_remove(this._frameTimerId);
+            this._frameTimerId = 0;
+        }
+    }
+
+    // Watch the cursor image to learn whether it is animated: an animated
+    // cursor keeps swapping images while its size and hotspot stay the same.
+    // Returns true when that answer changes.
+    _noteSprite() {
+        const texture = this._tracker.get_sprite();
+        if (!texture || texture === this._lastTexture)
+            return false;
+        this._lastTexture = texture;
+
+        const [hotX, hotY] = this._tracker.get_hot();
+        const geometry = `${texture.get_width()}x${texture.get_height()}|${hotX},${hotY}`;
+        if (geometry !== this._spriteGeometry) {
+            // A different cursor: start over.
+            this._spriteGeometry = geometry;
+            this._frameChanges = [];
+            const was = this._animating;
+            this._animating = false;
+            return was;
+        }
+        if (this._animating)
+            return false; // stays animated until the cursor changes
+
+        const t = now();
+        this._frameChanges.push(t);
+        while (this._frameChanges.length && t - this._frameChanges[0] > 500)
+            this._frameChanges.shift();
+        if (this._frameChanges.length >= 3) {
+            this._animating = true;
+            return true;
+        }
+        return false;
     }
 
     _placeActor(x, y) {
@@ -333,10 +433,10 @@ export default class ShakeToFindExtension extends Extension {
 }
 
 // Turn raw cursor pixels into something an actor can show.
-function makeImageContent(image) {
-    const content = St.ImageContent.new_with_preferred_size(image.width, image.height);
+function makeImageContent(pixels, width, height) {
+    const content = St.ImageContent.new_with_preferred_size(width, height);
     const coglContext = global.stage.context.get_backend().get_cogl_context();
-    content.set_bytes(coglContext, new GLib.Bytes(image.pixels),
-        Cogl.PixelFormat.BGRA_8888_PRE, image.width, image.height, image.width * 4);
+    content.set_bytes(coglContext, new GLib.Bytes(pixels),
+        Cogl.PixelFormat.BGRA_8888_PRE, width, height, width * 4);
     return content;
 }

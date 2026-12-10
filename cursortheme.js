@@ -10,6 +10,9 @@
 // it by matching: the theme cursor whose normal-size image has the same width,
 // height and hotspot as the one on screen. If that's not a safe match we
 // return null and the caller keeps the old (stretched) image.
+//
+// Animated cursors (like the "wait" spinner) come back as a list of frames
+// that the caller plays itself.
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -18,6 +21,8 @@ const XCURSOR_MAGIC = 0x72756358; // "Xcur", little-endian
 const IMAGE_TYPE = 0xfffd0002;
 const MAX_TOC = 4096;
 const MAX_SIDE = 1024;
+const MAX_FRAMES = 240;
+const DEFAULT_DELAY_MS = 50;
 
 // Standard cursor names (CSS / cursor-shape protocol), most common first.
 const SHAPES = [
@@ -48,17 +53,21 @@ export class CursorTheme {
         this._lookups.clear();
     }
 
-    // Returns {key, pixels, width, height, xhot, yhot} for a bigger copy of the
-    // cursor that is showing, or null. `wantPx` is the pixel size we'd like.
+    // Returns a bigger copy of the cursor that is showing, or null:
+    //   {key, width, height, xhot, yhot, frames: [{pixels, delay}, ...]}
+    // A still cursor has one frame. `wantPx` is the pixel size we'd like.
+    // `animating` says whether the cursor on screen is seen changing frames;
+    // it picks the animated cursor among look-alikes (e.g. "wait" vs
+    // "crosshair", which share size and hotspot in Yaru).
     // Pixels are premultiplied ARGB32 little-endian (Cogl BGRA_8888_PRE).
-    findLarge(themeName, curW, curH, hotX, hotY, wantPx) {
-        const key = `${themeName}|${curW}x${curH}|${hotX},${hotY}|${wantPx}`;
+    findLarge(themeName, curW, curH, hotX, hotY, wantPx, animating = false) {
+        const key = `${themeName}|${curW}x${curH}|${hotX},${hotY}|${wantPx}|${animating ? 'anim' : 'still'}`;
         if (this._lookups.has(key))
             return this._lookups.get(key);
 
         let result = null;
         try {
-            result = this._find(themeName, curW, curH, hotX, hotY, wantPx);
+            result = this._find(themeName, curW, curH, hotX, hotY, wantPx, animating);
             if (result)
                 result.key = key;
         } catch (e) {
@@ -69,7 +78,7 @@ export class CursorTheme {
         return result;
     }
 
-    _find(themeName, curW, curH, hotX, hotY, wantPx) {
+    _find(themeName, curW, curH, hotX, hotY, wantPx, animating) {
         // Every theme cursor whose normal-size image looks like the one on screen.
         const matches = [];
         const seen = new Set();
@@ -91,36 +100,39 @@ export class CursorTheme {
             }
         }
 
-        if (matches.length === 0)
-            return null;
-        // Different cursors look the same from the outside: only guess when
-        // the best candidate is an everyday cursor.
-        if (matches.length > 1 && !SAFE_GUESS.has(matches[0].shape))
+        let pool = matches;
+        if (matches.length > 1) {
+            // Look-alikes: whether the cursor is animating tells them apart.
+            pool = matches.filter(m => (m.base.frames > 1) === animating);
+            // Several still look-alikes: only guess an everyday cursor.
+            if (pool.length > 1 && !SAFE_GUESS.has(pool[0].shape))
+                return null;
+        }
+        if (pool.length === 0)
             return null;
 
-        const {path, index, base} = matches[0];
-        if (base.frames > 1)
-            return null; // animated (e.g. "wait"): keep mutter's live animation
+        const {path, index, base} = pool[0];
+        const isAnimated = base.frames > 1;
 
         // Smallest image that is at least as big as we need, else the biggest.
+        // Animated cursors need the same animation at the bigger size.
         const bigger = index.entries
-            .filter(e => e.frames === 1 && e.width > curW)
+            .filter(e => e.width > curW && (e.frames > 1) === isAnimated)
             .sort((a, b) => a.width - b.width);
         if (bigger.length === 0)
             return null;
         const chosen = bigger.find(e => e.width >= wantPx) ?? bigger[bigger.length - 1];
 
-        const pixels = readFileAt(path, chosen.pos + chosen.headerSize,
-            chosen.width * chosen.height * 4);
-        if (!pixels)
+        const frames = readFrames(path, chosen);
+        if (!frames)
             return null;
 
         return {
-            pixels,
             width: chosen.width,
             height: chosen.height,
             xhot: chosen.xhot,
             yhot: chosen.yhot,
+            frames,
         };
     }
 
@@ -237,7 +249,7 @@ function readIndex(path) {
             return null;
         const tv = view(toc);
 
-        // nominal size -> {pos of first frame, frame count}
+        // nominal size -> positions of its frames (one for a still cursor)
         const groups = new Map();
         for (let i = 0; i < ntoc; i++) {
             const type = tv.getUint32(i * 12, true);
@@ -245,22 +257,24 @@ function readIndex(path) {
             const pos = tv.getUint32(i * 12 + 8, true);
             if (type !== IMAGE_TYPE)
                 continue;
-            const group = groups.get(size);
-            if (group)
-                group.frames++;
+            const positions = groups.get(size);
+            if (positions)
+                positions.push(pos);
             else
-                groups.set(size, {pos, frames: 1});
+                groups.set(size, [pos]);
         }
 
         const entries = [];
-        for (const {pos, frames} of groups.values()) {
+        for (const positions of groups.values()) {
+            const pos = positions[0];
             const chunk = readAt(stream, pos, 36);
             if (!chunk)
                 continue;
             const cv = view(chunk);
             const entry = {
                 pos,
-                frames,
+                positions,
+                frames: positions.length,
                 headerSize: cv.getUint32(0, true),
                 width: cv.getUint32(16, true),
                 height: cv.getUint32(20, true),
@@ -287,10 +301,28 @@ function readIndex(path) {
     }
 }
 
-function readFileAt(path, offset, length) {
+// Read every frame of one size: [{pixels, delay}, ...]. All frames must have
+// the size of the first one, or we give up (null).
+function readFrames(path, entry) {
     const stream = Gio.File.new_for_path(path).read(null);
     try {
-        return readAt(stream, offset, length);
+        const frames = [];
+        for (const pos of entry.positions.slice(0, MAX_FRAMES)) {
+            const chunk = readAt(stream, pos, 36);
+            if (!chunk)
+                return null;
+            const cv = view(chunk);
+            const headerSize = cv.getUint32(0, true);
+            if (cv.getUint32(4, true) !== IMAGE_TYPE || headerSize < 36 ||
+                cv.getUint32(16, true) !== entry.width ||
+                cv.getUint32(20, true) !== entry.height)
+                return null;
+            const pixels = readAt(stream, pos + headerSize, entry.width * entry.height * 4);
+            if (!pixels)
+                return null;
+            frames.push({pixels, delay: cv.getUint32(32, true) || DEFAULT_DELAY_MS});
+        }
+        return frames.length ? frames : null;
     } finally {
         stream.close(null);
     }
