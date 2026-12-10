@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.shake-to-find"
+          path="/org/gnome/shell/extensions/shake-to-find/">
+    <key name="max-scale" type="d">
+      <range min="1.5" max="8.0"/>
+      <default>4.0</default>
+      <summary>Maximum pointer size</summary>
+      <description>How many times bigger the pointer can get while shaking.</description>
+    </key>
+    <key name="sensitivity" type="i">
+      <range min="1" max="5"/>
+      <default>3</default>
+      <summary>Shake sensitivity</summary>
+      <description>1 = needs a strong shake, 5 = triggers easily.</description>
+    </key>
+    <key name="skip-fullscreen" type="b">
+      <default>true</default>
+      <summary>Ignore fullscreen apps</summary>
+      <description>Do nothing while a fullscreen window (game, video) is on the pointer's monitor.</description>
+    </key>
+  </schema>
+</schemalist>
