@@ -1,5 +1,7 @@
 # Shake to Find
 
+![The pointer growing while the mouse is shaken](screenshot-90s.png)
+
 Shake your mouse and the pointer grows so you can spot it, just like on macOS.
 The harder or longer you shake, the bigger it gets, and it shrinks back
 smoothly as soon as you stop.
