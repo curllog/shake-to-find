@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Shake to Find — enlarge the pointer when the mouse is shaken (macOS style).
 //
 // How it works:
@@ -10,15 +11,14 @@
 // Safety rules that avoid the bugs other extensions have:
 //   - The real cursor is hidden at most once and always shown again
 //     (one flag guards both; disable() — which also runs on screen lock — restores it).
-//   - GNOME 49+ uses inhibit/uninhibit_cursor_visibility(); older versions use
-//     set_pointer_visible() and re-hide if mutter shows the cursor on motion.
+//   - Uses mutter's inhibit/uninhibit_cursor_visibility() (GNOME 49+), which
+//     is counted and survives pointer motion.
 //   - Wayland pointer focus is kept while hidden, so clicks keep working.
 //   - Nothing happens in fullscreen apps (optional), while the screen magnifier
 //     is on, or when an app has hidden its own cursor.
 
 import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
-import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
@@ -41,7 +41,6 @@ export default class ShakeToFindExtension extends Extension {
         this._settings = this.getSettings();
         this._tracker = global.backend.get_cursor_tracker();
         this._seat = this._findSeat();
-        this._useInhibitApi = typeof this._tracker.inhibit_cursor_visibility === 'function';
 
         this._detector = new ShakeDetector();
         this._cursorTheme = new CursorTheme();
@@ -52,8 +51,6 @@ export default class ShakeToFindExtension extends Extension {
         this._timeline = null;
         this._hidden = false;
         this._unfocusInhibited = false;
-        this._visibilityId = 0;
-        this._rehideId = 0;
         this._shrinking = false;
         this._targetScale = 1;
         this._shakeStart = 0;
@@ -82,25 +79,11 @@ export default class ShakeToFindExtension extends Extension {
     }
 
     // Find the Clutter seat (used to keep Wayland pointer focus while hidden).
-    // Newer mutter removed Clutter.get_default_backend(), so try the stage's
-    // context first, then the old global function. Returns null if neither works;
-    // the extension still runs, it just skips the focus-keeping step.
+    // Returns null if it can't be found; the extension still runs, it just
+    // skips the focus-keeping step.
     _findSeat() {
-        let backend = null;
         try {
-            backend = global.stage?.context?.get_backend?.() ?? null;
-        } catch (e) {
-            backend = null;
-        }
-        if (!backend && typeof Clutter.get_default_backend === 'function') {
-            try {
-                backend = Clutter.get_default_backend();
-            } catch (e) {
-                backend = null;
-            }
-        }
-        try {
-            return backend?.get_default_seat?.() ?? null;
+            return global.stage.context.get_backend().get_default_seat() ?? null;
         } catch (e) {
             return null;
         }
@@ -282,7 +265,7 @@ export default class ShakeToFindExtension extends Extension {
         try {
             const wantPx = Math.ceil(Math.max(texW, texH) * this._maxScale);
             const image = this._cursorTheme.findLarge(
-                this._cursorThemeName(), texW, texH, hotX, hotY, wantPx);
+                Meta.prefs_get_cursor_theme(), texW, texH, hotX, hotY, wantPx);
             if (!image)
                 return null;
 
@@ -296,13 +279,6 @@ export default class ShakeToFindExtension extends Extension {
             console.debug(`shake-to-find: sharp cursor unavailable: ${e}`);
             return null;
         }
-    }
-
-    _cursorThemeName() {
-        if (typeof Meta.prefs_get_cursor_theme === 'function')
-            return Meta.prefs_get_cursor_theme();
-        this._interfaceSettings ??= new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
-        return this._interfaceSettings.get_string('cursor-theme');
     }
 
     _placeActor(x, y) {
@@ -322,24 +298,7 @@ export default class ShakeToFindExtension extends Extension {
             this._unfocusInhibited = true;
         }
 
-        if (this._useInhibitApi) {
-            // GNOME 49+: counted inhibit, survives pointer motion.
-            this._tracker.inhibit_cursor_visibility();
-        } else {
-            // GNOME 45-48: mutter re-shows the cursor on motion, so hide it again.
-            // Deferred to idle to avoid re-entering set_pointer_visible().
-            this._tracker.set_pointer_visible(false);
-            this._visibilityId = this._tracker.connect('visibility-changed', () => {
-                if (!this._hidden || this._rehideId || !this._tracker.get_pointer_visible())
-                    return;
-                this._rehideId = GLib.idle_add(GLib.PRIORITY_HIGH, () => {
-                    this._rehideId = 0;
-                    if (this._hidden)
-                        this._tracker.set_pointer_visible(false);
-                    return GLib.SOURCE_REMOVE;
-                });
-            });
-        }
+        this._tracker.inhibit_cursor_visibility();
     }
 
     _showRealCursor() {
@@ -347,19 +306,7 @@ export default class ShakeToFindExtension extends Extension {
             return;
         this._hidden = false;
 
-        if (this._useInhibitApi) {
-            this._tracker.uninhibit_cursor_visibility();
-        } else {
-            if (this._rehideId) {
-                GLib.source_remove(this._rehideId);
-                this._rehideId = 0;
-            }
-            if (this._visibilityId) {
-                this._tracker.disconnect(this._visibilityId);
-                this._visibilityId = 0;
-            }
-            this._tracker.set_pointer_visible(true);
-        }
+        this._tracker.uninhibit_cursor_visibility();
 
         if (this._unfocusInhibited) {
             this._seat.uninhibit_unfocus();
@@ -371,12 +318,8 @@ export default class ShakeToFindExtension extends Extension {
 // Turn raw cursor pixels into something an actor can show.
 function makeImageContent(image) {
     const content = St.ImageContent.new_with_preferred_size(image.width, image.height);
-    // GNOME 48+ wants the Cogl context as the first argument; 45-47 don't.
-    const contextArg = [];
-    const backend = global.stage?.context?.get_backend?.();
-    if (content.set_bytes.length === 6 && backend?.get_cogl_context)
-        contextArg.push(backend.get_cogl_context());
-    content.set_bytes(...contextArg, new GLib.Bytes(image.pixels),
+    const coglContext = global.stage.context.get_backend().get_cogl_context();
+    content.set_bytes(coglContext, new GLib.Bytes(image.pixels),
         Cogl.PixelFormat.BGRA_8888_PRE, image.width, image.height, image.width * 4);
     return content;
 }

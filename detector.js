@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Pure-JS shake detector (no GNOME imports, so it can be unit-tested with node).
 //
 // A "shake" = the pointer reverses direction several times, quickly, on the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Load sharp, large cursor images straight from the Xcursor theme files.
 //
 // Why: mutter only gives us the cursor at its normal size (e.g. 24 px).

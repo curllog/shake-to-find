@@ -3,7 +3,7 @@
 Shake your mouse and the pointer grows so you can spot it, just like on macOS.
 It keeps growing while you shake and shrinks back smoothly when you stop.
 
-Works on GNOME Shell 45–51, Wayland.
+Works on GNOME Shell 49–51, Wayland.
 
 ## Install
 
@@ -24,11 +24,8 @@ Settings: `gnome-extensions prefs shake-to-find@curllog`
 Run a GNOME Shell in a window:
 
 ```sh
-# GNOME 49 and newer (needs the mutter devkit package)
+# needs the mutter devkit package (mutter-dev-bin on Ubuntu)
 dbus-run-session gnome-shell --devkit --wayland
-
-# GNOME 48 and older
-dbus-run-session -- gnome-shell --nested --wayland
 ```
 
 Watch for errors with: `journalctl -f -o cat /usr/bin/gnome-shell`
@@ -43,7 +40,7 @@ gnome-extensions uninstall shake-to-find@curllog
 
 | Problem in other extensions | What this one does |
 |---|---|
-| Broken on GNOME 49+ (`set_pointer_visible` removed) | Uses `inhibit_cursor_visibility()` on 49+, old API only on 45–48 |
+| Broken on GNOME 49+ (`set_pointer_visible` removed) | Uses `inhibit_cursor_visibility()` |
 | Cursor stays hidden after locking the screen | Hide/show are paired behind one flag; `disable()` (also runs on lock) always restores it |
 | Clicks or hover stop working while the cursor is big | Keeps Wayland pointer focus while the real cursor is hidden |
 | Triggers in games | Skips fullscreen windows; ignores big pointer jumps (warps) |
@@ -58,3 +55,7 @@ gnome-extensions uninstall shake-to-find@curllog
 - `cursortheme.js` – loads sharp, large cursor images from the cursor theme
 - `prefs.js` – settings window
 - `schemas/` – settings
+
+## License
+
+GPL-2.0-or-later. See `LICENSE`.

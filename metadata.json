@@ -2,7 +2,7 @@
   "uuid": "shake-to-find@curllog",
   "name": "Shake to Find",
   "description": "Shake the mouse to temporarily enlarge the pointer, like on macOS. Built for GNOME on Wayland.",
-  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "shell-version": ["49", "50", "51"],
   "settings-schema": "org.gnome.shell.extensions.shake-to-find",
   "url": "https://github.com/curllog/shake-to-find",
   "version": 1
