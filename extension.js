@@ -48,7 +48,7 @@ export default class ShakeToFindExtension extends Extension {
         this._readSettings();
 
         this._actor = null;
-        this._timeline = null;
+        this._shrinkCheckId = 0;
         this._hidden = false;
         this._unfocusInhibited = false;
         this._shrinking = false;
@@ -117,6 +117,25 @@ export default class ShakeToFindExtension extends Extension {
             this._shakeStart = t; // new shake gesture
         this._lastShake = t;
         this._grow(t);
+        this._scheduleShrinkCheck(HOLD_MS);
+    }
+
+    // Shrink back once there has been no shake for HOLD_MS. One timer at a
+    // time; if shaking continued, it re-arms itself for the remaining time.
+    _scheduleShrinkCheck(delayMs) {
+        if (this._shrinkCheckId)
+            return;
+        this._shrinkCheckId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
+            this._shrinkCheckId = 0;
+            if (!this._actor || this._shrinking)
+                return GLib.SOURCE_REMOVE;
+            const idle = now() - this._lastShake;
+            if (idle >= HOLD_MS)
+                this._shrink();
+            else
+                this._scheduleShrinkCheck(Math.max(1, Math.ceil(HOLD_MS - idle)));
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _canMagnify() {
@@ -154,21 +173,11 @@ export default class ShakeToFindExtension extends Extension {
 
         this._hideRealCursor();
 
-        // Runs once per screen frame while magnified: follows the pointer
-        // smoothly and decides when to shrink back. Stops with the actor.
-        this._timeline = new Clutter.Timeline({actor: this._actor, duration: 1000, repeat_count: -1});
-        this._timeline.connect('new-frame', () => this._onFrame());
-        this._timeline.start();
-
+        // The copy follows the pointer through the same motion events that
+        // feed the detector (_onPointer), so no per-frame work is needed.
         this._shrinking = false;
         this._targetScale = 1;
         return true;
-    }
-
-    _onFrame() {
-        this._onPointer();
-        if (this._actor && !this._shrinking && now() - this._lastShake > HOLD_MS)
-            this._shrink();
     }
 
     _grow(t) {
@@ -211,9 +220,9 @@ export default class ShakeToFindExtension extends Extension {
         // Show the real cursor first so there's never a frame with no cursor.
         this._showRealCursor();
 
-        if (this._timeline) {
-            this._timeline.stop();
-            this._timeline = null;
+        if (this._shrinkCheckId) {
+            GLib.source_remove(this._shrinkCheckId);
+            this._shrinkCheckId = 0;
         }
         if (this._actor) {
             this._actor.remove_all_transitions();

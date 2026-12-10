@@ -44,7 +44,7 @@ gnome-extensions uninstall shake-to-find@curllog
 | Cursor stays hidden after locking the screen | Hide/show are paired behind one flag; `disable()` (also runs on lock) always restores it |
 | Clicks or hover stop working while the cursor is big | Keeps Wayland pointer focus while the real cursor is hidden |
 | Triggers in games | Skips fullscreen windows; ignores big pointer jumps (warps) |
-| Wastes CPU polling the mouse | Reacts only to real motion events; per-frame updates run only while enlarged |
+| Wastes CPU polling the mouse | Reacts only to real motion events; no per-frame work, just one short timer while enlarged |
 | Big cursor looks blurry | Loads the theme's own large image (up to 96 px in Yaru/Adwaita) instead of stretching the small one |
 | Fights the accessibility zoom | Does nothing while the screen magnifier is on |
 
