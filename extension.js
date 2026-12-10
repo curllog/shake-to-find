@@ -29,8 +29,11 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {CursorTheme} from './cursortheme.js';
 import {ShakeDetector} from './detector.js';
 
-const HOLD_MS = 350;    // stay big this long after the last shake
-const RAMP_MS = 700;    // time to grow from half-size to full size while shaking
+// Size follows effort, like macOS: a harder shake, or a longer one, makes the
+// pointer bigger; it starts shrinking almost as soon as the shaking stops.
+const START_FRACTION = 0.4; // a shake starts at 40% of the way to max size
+const RAMP_MS = 1200;       // shaking this long reaches max size even if gentle
+const HOLD_MS = 150;        // pause before shrinking after the last shake
 const GROW_MS = 120;
 const SHRINK_MS = 300;
 
@@ -104,11 +107,12 @@ export default class ShakeToFindExtension extends Extension {
         if (this._actor)
             this._placeActor(x, y);
 
-        if (this._detector.push(x, y, t))
-            this._onShake(t);
+        const intensity = this._detector.push(x, y, t);
+        if (intensity > 0)
+            this._onShake(t, intensity);
     }
 
-    _onShake(t) {
+    _onShake(t, intensity) {
         if (!this._actor) {
             if (!this._canMagnify() || !this._startMagnify())
                 return;
@@ -116,7 +120,7 @@ export default class ShakeToFindExtension extends Extension {
         if (t - this._lastShake > HOLD_MS)
             this._shakeStart = t; // new shake gesture
         this._lastShake = t;
-        this._grow(t);
+        this._grow(t, intensity);
         this._scheduleShrinkCheck(HOLD_MS);
     }
 
@@ -180,8 +184,12 @@ export default class ShakeToFindExtension extends Extension {
         return true;
     }
 
-    _grow(t) {
-        const progress = Math.min(1, 0.5 + 0.5 * (t - this._shakeStart) / RAMP_MS);
+    _grow(t, intensity) {
+        // Effort = how hard the shake is right now, or how long it has lasted,
+        // whichever is more.
+        const sustained = (t - this._shakeStart) / RAMP_MS;
+        const effort = Math.min(1, Math.max(intensity, sustained));
+        const progress = START_FRACTION + (1 - START_FRACTION) * effort;
         const target = 1 + (this._maxScale - 1) * progress;
 
         // Only start a new animation when the size changes noticeably,

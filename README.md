@@ -1,7 +1,12 @@
 # Shake to Find
 
 Shake your mouse and the pointer grows so you can spot it, just like on macOS.
-It keeps growing while you shake and shrinks back smoothly when you stop.
+The harder or longer you shake, the bigger it gets, and it shrinks back
+smoothly as soon as you stop.
+
+A shake is fast movement that doesn't get anywhere: the pointer travels a long
+way but stays in a small area. That works side to side, up and down, diagonally
+or in small circles, while normal fast moves across the screen are ignored.
 
 Works on GNOME Shell 49–51, Wayland.
 
@@ -30,6 +35,14 @@ dbus-run-session gnome-shell --devkit --wayland
 
 Watch for errors with: `journalctl -f -o cat /usr/bin/gnome-shell`
 
+## Run the detector tests
+
+No GNOME needed:
+
+```sh
+gjs -m tests/detector.test.js
+```
+
 ## Uninstall
 
 ```sh
@@ -51,7 +64,8 @@ gnome-extensions uninstall shake-to-find@curllog
 ## Files
 
 - `extension.js` – cursor hiding, drawing the big cursor, animation
-- `detector.js` – shake detection (plain JS, testable with node)
+- `detector.js` – shake detection (plain JS, no GNOME imports)
+- `tests/detector.test.js` – simulated mouse movements for the detector
 - `cursortheme.js` – loads sharp, large cursor images from the cursor theme
 - `prefs.js` – settings window
 - `schemas/` – settings
